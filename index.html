@@ -65,8 +65,7 @@ input[type=file]{display:none}
 
 <script>
 const $=id=>document.getElementById(id);
-const cam=$('cam'),ov=$('ov'),cv=$('cv'),ctx=cv.getContext('2d');
-const off=document.createElement('canvas'),octx=off.getContext('2d',{willReadFrequently:true});
+const cam=$('cam'),ov=$('ov'),cv=$('cv'),gl=cv.getContext('webgl',{alpha:false,antialias:false,preserveDrawingBuffer:true});
 let stream,facing='user',hasOv=false,pos={x:.5,y:.62},rec=null,chunks=[],ac,dest,ovSrc,micSrc,t0,tick,kcb=0,kcr=0,blobFile;
 
 function cbcr(r,g,b){return[-0.169*r-0.331*g+0.5*b,0.5*r-0.419*g-0.081*b]}
@@ -76,7 +75,7 @@ $('key').oninput=setKey;setKey();
 async function startCam(){
   if(stream)stream.getTracks().forEach(t=>t.stop());
   if(!navigator.mediaDevices){$('hint').textContent='Abre esta página desde https para usar la cámara.';return}
-  const v={facingMode:facing,width:{ideal:1280},height:{ideal:720}};
+  const v={facingMode:facing,width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}};
   try{stream=await navigator.mediaDevices.getUserMedia({video:v,audio:true})}
   catch(e){try{stream=await navigator.mediaDevices.getUserMedia({video:v})}
   catch(e2){$('hint').textContent='No se pudo abrir la cámara. Revisa el permiso en tu navegador.';return}}
@@ -84,31 +83,53 @@ async function startCam(){
   $('hint').textContent='Toca “Agregar video” para elegir tu video de pantalla verde';
 }
 
-function drawKey(){
-  const w=Math.min(480,ov.videoWidth),h=Math.round(w*ov.videoHeight/ov.videoWidth);
-  if(off.width!==w||off.height!==h){off.width=w;off.height=h}
-  octx.drawImage(ov,0,0,w,h);
-  const im=octx.getImageData(0,0,w,h),d=im.data,tol=+$('tol').value,soft=+$('soft').value;
-  for(let i=0;i<d.length;i+=4){
-    const r=d[i],g=d[i+1],b=d[i+2];
-    const cb=-0.169*r-0.331*g+0.5*b,cr=0.5*r-0.419*g-0.081*b;
-    const dist=Math.hypot(cb-kcb,cr-kcr);
-    let a=(dist-tol)/soft;a=a<0?0:a>1?1:a;
-    d[i+3]=a*255;
-    const m=r>b?r:b;if(a>0&&g>m)d[i+1]=m+(g-m)*.3; // quita el reflejo verde en los bordes
-  }
-  octx.putImageData(im,0,0);
-  const dw=cv.width*$('size').value/100,dh=dw*h/w;
-  ctx.drawImage(off,pos.x*cv.width-dw/2,pos.y*cv.height-dh/2,dw,dh);
+// ---- Croma en la GPU (WebGL): mucho más fluido que procesar pixel por pixel ----
+const VS=`attribute vec2 a;uniform vec4 r;uniform float mir;varying vec2 v;
+void main(){gl_Position=vec4(r.xy+a*r.zw,0.,1.);v=vec2(a.x*.5+.5,.5-a.y*.5);if(mir>.5)v.x=1.-v.x;}`;
+const FS=`precision mediump float;varying vec2 v;uniform sampler2D t;uniform float on,tol,soft;uniform vec2 kc;
+void main(){vec4 c=texture2D(t,v);
+if(on>.5){float cb=-.169*c.r-.331*c.g+.5*c.b,cr=.5*c.r-.419*c.g-.081*c.b;
+float a=smoothstep(tol,tol+soft,distance(vec2(cb,cr),kc));
+float m=max(c.r,c.b);if(c.g>m)c.g=m+(c.g-m)*.3;
+gl_FragColor=vec4(c.rgb*a,a);}else gl_FragColor=vec4(c.rgb,1.);}`;
+function sh(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);return s}
+const prog=gl.createProgram();
+gl.attachShader(prog,sh(gl.VERTEX_SHADER,VS));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,FS));
+gl.linkProgram(prog);gl.useProgram(prog);
+gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+const aLoc=gl.getAttribLocation(prog,'a');gl.enableVertexAttribArray(aLoc);gl.vertexAttribPointer(aLoc,2,gl.FLOAT,false,0,0);
+const U={};['r','mir','t','on','tol','soft','kc'].forEach(n=>U[n]=gl.getUniformLocation(prog,n));
+function mkTex(){const x=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,x);
+  [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]].forEach(([p,v])=>gl.texParameteri(gl.TEXTURE_2D,p,v));return x}
+const texCam=mkTex(),texOv=mkTex();
+gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+// solo se sube un cuadro nuevo a la GPU cuando el video realmente cambió
+const hasRV='requestVideoFrameCallback' in HTMLVideoElement.prototype;
+let camNew=true,ovNew=true;
+function watch(el,set){const f=()=>{set();el.requestVideoFrameCallback(f)};el.requestVideoFrameCallback(f)}
+if(hasRV){watch(cam,()=>camNew=true);watch(ov,()=>ovNew=true)}
+function draw(tex,unit,video,fresh,rect,mir,key){
+  gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,tex);
+  if(fresh)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,video);
+  gl.uniform1i(U.t,unit);gl.uniform4f(U.r,rect[0],rect[1],rect[2],rect[3]);
+  gl.uniform1f(U.mir,mir?1:0);gl.uniform1f(U.on,key?1:0);
+  if(key){gl.uniform1f(U.tol,+$('tol').value/255);gl.uniform1f(U.soft,+$('soft').value/255);gl.uniform2f(U.kc,kcb/255,kcr/255)}
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
 }
-
 function frame(){
-  if(cam.videoWidth){
+  if(cam.videoWidth&&cam.readyState>=2){
     if(cv.width!==cam.videoWidth||cv.height!==cam.videoHeight){cv.width=cam.videoWidth;cv.height=cam.videoHeight}
-    ctx.save();
-    if(facing==='user'){ctx.translate(cv.width,0);ctx.scale(-1,1)}
-    ctx.drawImage(cam,0,0);ctx.restore();
-    if(hasOv&&ov.videoWidth)drawKey();
+    gl.viewport(0,0,cv.width,cv.height);
+    gl.disable(gl.BLEND);
+    draw(texCam,0,cam,camNew,[0,0,1,1],facing==='user',false);
+    if(hasRV)camNew=false;
+    if(hasOv&&ov.readyState>=2&&ov.videoWidth){
+      gl.enable(gl.BLEND);
+      const dw=cv.width*$('size').value/100,dh=dw*ov.videoHeight/ov.videoWidth;
+      draw(texOv,1,ov,ovNew,[pos.x*2-1,1-pos.y*2,dw/cv.width,dh/cv.height],false,true);
+      if(hasRV)ovNew=false;
+    }
   }
   requestAnimationFrame(frame);
 }
@@ -123,7 +144,7 @@ cv.onpointerup=()=>drag=false;
 $('file').onchange=e=>{
   const f=e.target.files[0];if(!f)return;
   ov.src=URL.createObjectURL(f);ov.play().catch(()=>{});
-  hasOv=true;$('sliders').style.display='grid';
+  ovNew=true;hasOv=true;$('sliders').style.display='grid';
   $('hint').textContent='Arrastra el video para moverlo';
   setupAudio();
 };
