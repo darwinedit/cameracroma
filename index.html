@@ -15,7 +15,10 @@ canvas{max-width:100%;max-height:100%;touch-action:none}
 #timer{position:absolute;top:10px;left:12px;background:rgba(0,0,0,.6);padding:4px 10px;border-radius:99px;font-size:14px;display:none}
 #hint{position:absolute;bottom:10px;left:0;right:0;text-align:center;font-size:13px;color:var(--mute)}
 #panel{background:var(--panel);padding:10px 14px 14px}
-#sliders{display:none;grid-template-columns:auto 1fr;gap:6px 12px;align-items:center;font-size:13px;color:var(--mute);margin-bottom:12px}
+#sliders{display:none;position:absolute;z-index:3;left:10px;right:10px;bottom:10px;grid-template-columns:auto 1fr;gap:6px 12px;align-items:center;font-size:13px;color:var(--fg);background:rgba(20,22,31,.78);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border-radius:16px;padding:10px 14px;max-width:460px;margin:0 auto}
+#sliders .head{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center}
+#sliders .head button{padding:4px 10px;border-radius:99px;font-size:14px}
+#gear{display:none;position:absolute;z-index:2;top:10px;right:12px;background:rgba(0,0,0,.6);padding:8px 12px;border-radius:99px;font-size:13px}
 #sliders input[type=range]{width:100%;accent-color:var(--ok)}
 #sliders input[type=color]{width:44px;height:28px;border:0;background:none;padding:0}
 #bar{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -36,17 +39,19 @@ input[type=file]{display:none}
   <canvas id="cv" width="720" height="1280"></canvas>
   <div id="timer">● 0:00</div>
   <div id="hint">Activando cámara…</div>
-</div>
-<video id="cam" class="hid" playsinline muted></video>
-<video id="ov" class="hid" playsinline loop></video>
-
-<div id="panel">
+  <button id="gear">⚙ Ajustes</button>
   <div id="sliders">
+    <div class="head"><b>Ajustes de croma</b><button id="closeset" aria-label="Cerrar">✕</button></div>
     <span>Color a quitar</span><input type="color" id="key" value="#00ff00">
     <span>Tolerancia</span><input type="range" id="tol" min="5" max="120" value="45">
     <span>Suavizado</span><input type="range" id="soft" min="1" max="80" value="30">
     <span>Tamaño</span><input type="range" id="size" min="15" max="150" value="60">
   </div>
+</div>
+<video id="cam" class="hid" playsinline muted></video>
+<video id="ov" class="hid" playsinline loop></video>
+
+<div id="panel">
   <div id="bar">
     <button id="flip">Voltear</button>
     <button id="rec" aria-label="Grabar"></button>
@@ -144,7 +149,7 @@ cv.onpointerup=()=>drag=false;
 $('file').onchange=e=>{
   const f=e.target.files[0];if(!f)return;
   ov.src=URL.createObjectURL(f);ov.play().catch(()=>{});
-  ovNew=true;hasOv=true;$('sliders').style.display='grid';
+  ovNew=true;hasOv=true;$('sliders').style.display='grid';$('gear').style.display='block';
   $('hint').textContent='Arrastra el video para moverlo';
   setupAudio();
 };
@@ -190,6 +195,8 @@ function showResult(){
 $('share').onclick=()=>navigator.share({files:[blobFile]}).catch(()=>{});
 $('close').onclick=()=>{$('modal').style.display='none';$('prev').pause()};
 
+$('gear').onclick=()=>{const x=$('sliders');x.style.display=x.style.display==='grid'?'none':'grid'};
+$('closeset').onclick=()=>$('sliders').style.display='none';
 startCam();frame();
 </script>
 </body>
